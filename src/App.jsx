@@ -1,13 +1,10 @@
+//src/App.jsx
 import { useEffect, useRef, useState } from "react";
 import {
-  AudioLines,
   Mic,
   Play,
   Square,
   Headphones,
-  ShieldCheck,
-  Clock3,
-  LockKeyhole,
   CheckCircle2,
   RotateCcw,
 } from "lucide-react";
@@ -15,29 +12,47 @@ import {
 const PREGUNTA =
   "Hola, gracias por confiar en nosotros. Nos gustaría conocer tu experiencia con nuestro servicio. Cuéntanos cómo fue la atención que recibiste, qué fue lo que más te agradó y qué consideras que podríamos mejorar. Puedes expresarte con total libertad. Tu opinión es muy importante para nosotros.";
 
-const BARRAS = [
-  "h-3 [animation-delay:0ms]",
-  "h-5 [animation-delay:70ms]",
-  "h-8 [animation-delay:140ms]",
-  "h-5 [animation-delay:210ms]",
-  "h-12 [animation-delay:280ms]",
-  "h-16 [animation-delay:350ms]",
-  "h-10 [animation-delay:420ms]",
-  "h-14 [animation-delay:490ms]",
-  "h-20 [animation-delay:560ms]",
-  "h-12 [animation-delay:490ms]",
-  "h-16 [animation-delay:420ms]",
-  "h-8 [animation-delay:350ms]",
-  "h-12 [animation-delay:280ms]",
-  "h-6 [animation-delay:210ms]",
-  "h-9 [animation-delay:140ms]",
-  "h-5 [animation-delay:70ms]",
-  "h-3 [animation-delay:0ms]",
+// Clases completas para que Tailwind las detecte durante la compilación.
+const ALTURAS = [
+  "h-1", "h-2", "h-3", "h-4", "h-5", "h-6",
+  "h-7", "h-8", "h-9", "h-10", "h-11", "h-12",
 ];
+
+const BARRAS = [1, 2, 4, 2, 6, 8, 5, 9, 11, 7, 9, 5, 7, 4, 3, 2, 1];
+
+function VisualizadorAudio({ activo, grabando }) {
+  const [alturas, setAlturas] = useState(BARRAS);
+
+  useEffect(() => {
+    if (!activo) return;
+
+    const intervalo = setInterval(() => {
+      setAlturas(BARRAS.map((altura) =>
+        Math.floor(Math.random() * (altura + 1))
+      ));
+    }, 140);
+
+    return () => clearInterval(intervalo);
+  }, [activo]);
+
+  return (
+    <div aria-hidden="true" className="relative flex h-14 items-center justify-center gap-[5px] overflow-hidden sm:gap-2">
+      <span className={`absolute inset-x-0 top-1/2 h-px ${grabando ? "bg-red-200" : "bg-[#D6E3F2]"}`} />
+      {BARRAS.map((altura, index) => (
+        <span
+          key={index}
+          className={`relative w-[3px] shrink-0 rounded-full transition-[height,background-color] duration-150 ease-in-out sm:w-1 ${ALTURAS[activo ? alturas[index] : altura]
+            } ${grabando ? "bg-red-500" : index < 3 || index > BARRAS.length - 4 ? "bg-[#9ABFDD]" : "bg-[#0066B3]"}`}
+        />
+      ))}
+    </div>
+  );
+}
 
 export default function App() {
   const [reproduciendo, setReproduciendo] = useState(false);
   const [grabando, setGrabando] = useState(false);
+  const [reproduciendoRespuesta, setReproduciendoRespuesta] = useState(false);
   const [solicitando, setSolicitando] = useState(false);
   const [procesando, setProcesando] = useState(false);
   const [segundos, setSegundos] = useState(0);
@@ -52,7 +67,20 @@ export default function App() {
   const montado = useRef(false);
 
   const ocupado = grabando || solicitando || procesando;
-  const ondaActiva = reproduciendo || grabando;
+  const ondaActiva = reproduciendo || grabando || reproduciendoRespuesta;
+  const estado = grabando
+    ? `Grabando · ${formatearTiempo(segundos)}`
+    : reproduciendo
+      ? "Reproduciendo pregunta"
+      : solicitando
+        ? "Esperando permiso del micrófono"
+        : procesando
+          ? "Preparando tu grabación"
+          : reproduciendoRespuesta
+            ? "Reproduciendo tu respuesta"
+            : audioGrabado
+              ? "Respuesta grabada"
+              : "Listo para comenzar";
 
   // Contador de grabación.
   useEffect(() => {
@@ -118,6 +146,7 @@ export default function App() {
     }
 
     reproductor.current?.pause();
+    setReproduciendoRespuesta(false);
 
     const voz = new SpeechSynthesisUtterance(PREGUNTA);
 
@@ -126,7 +155,12 @@ export default function App() {
     voz.pitch = 1;
 
     voz.onend = () => setReproduciendo(false);
-    voz.onerror = () => setReproduciendo(false);
+    voz.onerror = (evento) => {
+      setReproduciendo(false);
+      if (!["canceled", "interrupted"].includes(evento.error)) {
+        setError("No se pudo reproducir la pregunta.");
+      }
+    };
 
     setReproduciendo(true);
     window.speechSynthesis.speak(voz);
@@ -134,6 +168,7 @@ export default function App() {
 
   function eliminarGrabacion() {
     reproductor.current?.pause();
+    setReproduciendoRespuesta(false);
 
     if (urlAudio.current) {
       URL.revokeObjectURL(urlAudio.current);
@@ -157,6 +192,7 @@ export default function App() {
       }
 
       reproductor.current?.pause();
+      setReproduciendoRespuesta(false);
 
       const flujo = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -216,9 +252,11 @@ export default function App() {
 
       flujoAudio.current = null;
 
-      setError(
-        "No fue posible acceder al micrófono. Verifica los permisos de tu navegador."
-      );
+      if (montado.current) {
+        setError(
+          "No fue posible acceder al micrófono. Verifica los permisos de tu navegador."
+        );
+      }
     } finally {
       if (montado.current) {
         setSolicitando(false);
@@ -235,361 +273,133 @@ export default function App() {
   }
 
   return (
-    <main className="relative flex min-h-dvh flex-col overflow-hidden bg-[#F0F4F1] font-sans text-[#18342D] antialiased">
-
-      {/* Fondo decorativo */}
-      <div className="pointer-events-none absolute -left-40 -top-40 size-[500px] rounded-full bg-[#B8DCCA]/40 blur-[100px]" />
-
-      <div className="pointer-events-none absolute -bottom-40 -right-40 size-[500px] rounded-full bg-[#D3E5CB]/60 blur-[100px]" />
-
-      {/* Encabezado */}
-      <header className="relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between px-5 py-6 sm:px-10 sm:py-8">
-        <h2 className="text-2xl text-blue-500 font-bold tracking-tight">REY HUMILDE</h2>
-
-
+    <main className="flex min-h-dvh flex-col bg-white font-sans text-[#001E50] antialiased sm:bg-[#F2F5F8]">
+      {/* Encabezado Volkswagen */}
+      <header className="bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-5 py-3.5 sm:px-8 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <img src="/vw_dark.png" alt="Volkswagen" className="size-10 shrink-0 object-contain sm:size-12" />
+            <div className="h-8 w-px shrink-0 bg-slate-200" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold sm:text-base">Volkswagen</p>
+              <p className="text-[11px] leading-tight text-slate-600 sm:text-xs">Grupo Automotriz R&amp;R</p>
+            </div>
+          </div>
+          <div className="grid size-11 shrink-0 place-items-center rounded-lg bg-[#131E5C] p-1.5 sm:size-12">
+            <img src="/ryr.png" alt="Grupo Automotriz R&R" className="size-full object-contain" />
+          </div>
+        </div>
       </header>
 
-      {/* Contenedor principal */}
-      <section className="relative z-10 flex flex-1 items-center justify-center px-4 py-6 sm:py-10">
-
-        <div className="w-full max-w-[640px] rounded-[32px] border border-white bg-white/95 px-5 py-8 shadow-[0_20px_80px_-25px_rgba(23,61,52,0.18)] sm:px-12 sm:py-10">
-
-          {/* Etiqueta superior */}
-          <div className="flex justify-center">
-
-            <div className="flex items-center gap-2 rounded-full border border-[#DCECE2] bg-[#EFF7F1] px-3 py-2">
-
-              <span className="size-1.5 rounded-full bg-[#529B75]" />
-
-              <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#50836B]">
-                Encuesta de satisfacción
-              </span>
-
+      {/* Una sola columna, también en escritorio */}
+      <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col sm:px-6 sm:py-8">
+        <div className="flex flex-1 flex-col overflow-hidden bg-white sm:rounded-2xl sm:border sm:border-[#DCE4EF] sm:shadow-[0_16px_48px_-24px_rgba(0,30,80,0.24)]">
+          {/* Presentación breve: sin ilustraciones grandes en móvil */}
+          <section className="relative isolate overflow-hidden bg-[#001E50] px-5 py-5 text-white sm:px-10 sm:py-8">
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 hidden sm:block">
+              <div className="absolute inset-y-0 right-0 w-3/5 bg-[url('/header-vw.png')] bg-cover bg-right opacity-25" />
+              <div className="absolute inset-0 bg-linear-to-r from-[#001E50] via-[#001E50]/95 to-[#001E50]/30" />
             </div>
-
-          </div>
-
-          {/* Visualizador de audio */}
-          <div
-            aria-hidden="true"
-            className="relative mx-auto my-6 grid size-48 place-items-center"
-          >
-
-            {/* Círculo exterior */}
-            <div className="absolute inset-0 rounded-full bg-[#F3F8F4]" />
-
-            {/* Círculo intermedio */}
-            <div
-              className={`absolute inset-3 rounded-full border transition-colors duration-500 ${grabando
-                ? "border-red-200 bg-red-50"
-                : "border-[#DCEAE1] bg-[#E8F2EB]"
-                } ${ondaActiva ? "motion-safe:animate-pulse" : ""
-                }`}
-            />
-
-            <div className="absolute inset-6 rounded-full border border-[#CFE2D5]" />
-
-            {/* Onda de audio */}
-            <div
-              className={`relative flex size-32 items-center justify-center gap-[3px] rounded-full shadow-xl transition-colors duration-500 ${grabando
-                ? "bg-[#B83D49] shadow-red-900/10"
-                : "bg-[#163D34] shadow-emerald-950/15"
-                }`}
-            >
-
-              {BARRAS.map((clases, index) => (
-                <span
-                  key={index}
-                  className={`w-[3px] shrink-0 rounded-full transition-colors duration-300 ${clases} ${grabando
-                    ? "bg-red-200"
-                    : "bg-[#9ADBB5]"
-                    } ${ondaActiva
-                      ? "motion-safe:animate-pulse [animation-duration:800ms]"
-                      : ""
-                    }`}
-                />
-              ))}
-
-            </div>
-
-            {/* Elementos decorativos */}
-            <span className="absolute right-1 top-10 size-2 rounded-full bg-[#9AC4AD]" />
-
-            <span className="absolute bottom-8 left-1 size-1.5 rounded-full bg-[#B1D2BD]" />
-
-          </div>
-
-          {/* Estado de la encuesta */}
-          <div
-            aria-live="polite"
-            className="mb-4 flex h-6 items-center justify-center"
-          >
-
-            {grabando ? (
-
-              <div className="flex items-center gap-2 text-sm font-semibold text-red-600">
-
-                <span className="size-2 rounded-full bg-red-500 motion-safe:animate-pulse" />
-
-                Grabando · {formatearTiempo(segundos)}
-
-              </div>
-
-            ) : reproduciendo ? (
-
-              <p className="text-sm font-medium text-[#50836B]">
-                Reproduciendo pregunta...
-              </p>
-
-            ) : solicitando ? (
-
-              <p className="text-sm text-[#71877C]">
-                Esperando permiso del micrófono...
-              </p>
-
-            ) : procesando ? (
-
-              <p className="text-sm text-[#71877C]">
-                Preparando tu grabación...
-              </p>
-
-            ) : (
-
-              <p className="text-xs font-medium tracking-wide text-[#91A39A]">
-                {audioGrabado
-                  ? "Tu respuesta está lista"
-                  : "Una conversación contigo"}
-              </p>
-
-            )}
-
-          </div>
-
-          {/* Título */}
-          <div className="text-center">
-
-            <h1 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.045em] sm:text-[44px]">
-
-              Queremos escuchar
-
-              <br />
-
-              <span className="text-[#64967B]">
-                tu voz.
-              </span>
-
+            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-blue-100 sm:text-xs">Encuesta de satisfacción</p>
+            <h1 className="mt-2 text-[32px] font-light leading-[1.08] tracking-[-0.035em] sm:text-[44px]">
+              Tu experiencia<br />
+              <span className="font-bold">nos mueve.</span>
             </h1>
-
-            <p className="mx-auto mt-4 max-w-sm text-sm leading-relaxed text-[#788981]">
-
-              Cada experiencia es diferente. Cuéntanos cómo fue
-              la tuya, con tus propias palabras.
-
+            <p className="mt-3 max-w-lg text-[13px] leading-relaxed text-blue-100 sm:text-sm">
+              Queremos seguir mejorando cada detalle de tu visita. Tu opinión nos ayuda a ofrecerte un mejor servicio.
             </p>
+            <div aria-hidden="true" className="mt-4 h-0.5 w-10 bg-[#00B0F0]" />
+          </section>
 
-          </div>
+          <section aria-labelledby="titulo-encuesta" className="flex flex-1 flex-col px-5 pb-6 pt-5 sm:px-10 sm:py-8">
+            <h2 id="titulo-encuesta" className="text-[26px] font-bold leading-tight tracking-[-0.035em] sm:text-3xl">Queremos escucharte.</h2>
 
-          {/* Pregunta */}
-          <div className="mt-8 rounded-2xl border border-[#E8EEE9] bg-[#F6F8F6] p-5">
-
-            <div className="mb-3 flex items-center gap-2 text-[#64967B]">
-
-              <Headphones size={17} />
-
-              <span className="text-[10px] font-bold uppercase tracking-[0.18em]">
-                Una pregunta para ti
-              </span>
-
+            {/* Pregunta: sin tarjetas innecesarias */}
+            <div className="mt-4">
+              <div className="flex items-center gap-2 text-[#0066B3]">
+                <Headphones size={16} aria-hidden="true" />
+                <span className="text-[10px] font-semibold uppercase tracking-[0.14em] sm:text-xs">Nuestra pregunta</span>
+              </div>
+              <h3 className="mt-2 text-[19px] font-semibold leading-snug sm:text-xl">¿Cómo fue tu experiencia con nuestro servicio?</h3>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-slate-600 sm:text-sm">Cuéntanos qué hicimos bien y qué consideras que podríamos mejorar.</p>
             </div>
 
-            <h2 className="text-lg font-semibold leading-snug tracking-tight">
-              ¿Cómo fue tu experiencia con nuestro servicio?
-            </h2>
-
-            <p className="mt-2 text-sm leading-relaxed text-[#7B8C83]">
-
-              Nos gustaría conocer qué hicimos bien y qué
-              podríamos mejorar.
-
-            </p>
-
-          </div>
-
-          {/* Botones principales */}
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:gap-4">
-
-            {/* Escuchar pregunta */}
-            <button
-              type="button"
-              onClick={reproducirPregunta}
-              disabled={ocupado}
-              className="group flex cursor-pointer flex-col items-center rounded-2xl border border-[#DFE8E2] bg-white px-2 py-5 text-center transition-all duration-300 hover:-translate-y-1 hover:border-[#9DBEAB] hover:bg-[#F7FAF8] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
-            >
-
-              <div className="grid size-14 place-items-center rounded-full bg-[#EAF3ED] text-[#32664F] transition-transform duration-300 group-hover:scale-105">
-
-                {reproduciendo ? (
-                  <Square size={21} fill="currentColor" />
-                ) : (
-                  <Play
-                    size={23}
-                    fill="currentColor"
-                    className="ml-0.5"
-                  />
-                )}
-
+            {/* Visualizador horizontal compacto */}
+            <div className={`mt-5 rounded-2xl border px-3 py-2.5 transition-colors sm:px-6 sm:py-3 ${grabando ? "border-red-200 bg-red-50" : "border-[#E1EAF4] bg-[#F1F6FB]"}`}>
+              <VisualizadorAudio activo={ondaActiva} grabando={grabando} />
+              <div role="status" className={`flex min-h-5 items-center justify-center gap-2 text-center text-xs font-medium ${grabando ? "text-red-700" : "text-slate-600"}`}>
+                <span className={`size-1.5 shrink-0 rounded-full ${grabando ? "bg-red-600 animate-pulse" : audioGrabado && !ocupado && !ondaActiva ? "bg-emerald-600" : "bg-[#0066B3]"}`} />
+                {grabando ? "En grabación" : estado}
+                {grabando && <span aria-hidden="true" className="font-semibold tabular-nums">· {formatearTiempo(segundos)}</span>}
               </div>
+            </div>
 
-              <span className="mt-4 text-xs font-semibold sm:text-sm">
-
-                {reproduciendo
-                  ? "Detener pregunta"
-                  : "Escuchar pregunta"}
-
-              </span>
-
-              <span className="mt-1 text-[11px] text-[#8B9C92]">
-                Paso 01
-              </span>
-
-            </button>
-
-            {/* Grabar respuesta */}
-            <button
-              type="button"
-              onClick={
-                grabando ? detenerGrabacion : iniciarGrabacion
-              }
-              disabled={reproduciendo || solicitando || procesando}
-              className={`group flex cursor-pointer flex-col items-center rounded-2xl px-2 py-5 text-center text-white transition-all duration-300 hover:-translate-y-1 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4 ${grabando
-                ? "bg-[#B83D49] shadow-lg shadow-red-900/10"
-                : "bg-[#163D34] shadow-lg shadow-emerald-950/10 hover:bg-[#214D40]"
-                }`}
-            >
-
-              <div className="relative grid size-14 place-items-center rounded-full bg-white/15 transition-transform duration-300 group-hover:scale-105">
-
-                {grabando && (
-                  <span className="absolute inset-0 rounded-full bg-white/20 motion-safe:animate-ping" />
-                )}
-
-                {grabando ? (
-                  <Square
-                    size={20}
-                    fill="currentColor"
-                    className="relative"
-                  />
-                ) : (
-                  <Mic size={25} strokeWidth={1.7} />
-                )}
-
-              </div>
-
-              <span className="mt-4 text-xs font-semibold sm:text-sm">
-
-                {grabando
-                  ? "Detener grabación"
-                  : audioGrabado
-                    ? "Volver a grabar"
-                    : "Grabar respuesta"}
-
-              </span>
-
-              <span className="mt-1 text-[11px] text-white/60">
-
-                {grabando
-                  ? formatearTiempo(segundos)
-                  : "Paso 02"}
-
-              </span>
-
-            </button>
-
-          </div>
-
-          {/* Audio grabado */}
-          {audioGrabado && !grabando && (
-
-            <div className="mt-5 rounded-2xl border border-[#DCECE2] bg-[#F1F8F3] p-4">
-
-              <div className="flex items-center justify-between gap-2">
-
-                <div className="flex items-center gap-2">
-
-                  <CheckCircle2
-                    size={19}
-                    className="shrink-0 text-[#529B75]"
-                  />
-
-                  <span className="text-sm font-semibold">
-                    Respuesta grabada
-                  </span>
-
-                </div>
-
-                <span className="text-xs text-[#7B9285]">
-                  {formatearTiempo(segundos)}
+            {/* Dos controles grandes, con toda su superficie interactiva */}
+            <div className="mx-auto mt-5 grid w-full max-w-md grid-cols-2 gap-2 sm:mt-7 sm:gap-5">
+              <button type="button" onClick={reproducirPregunta} disabled={ocupado} aria-pressed={reproduciendo} className="group flex min-w-0 cursor-pointer flex-col items-center rounded-2xl px-1 py-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] disabled:cursor-not-allowed disabled:opacity-45 sm:px-3">
+                <span className={`relative grid size-[76px] shrink-0 place-items-center rounded-full border-2 border-[#001E50] transition-colors motion-safe:transition-transform motion-safe:group-active:scale-95 sm:size-[88px] ${reproduciendo ? "bg-[#001E50] text-white" : "bg-white text-[#001E50] group-hover:bg-[#EAF3FC]"}`}>
+                  {reproduciendo && <span aria-hidden="true" className="pointer-events-none absolute inset-1 rounded-full border-2 border-[#00B0F0] animate-ping" />}
+                  {reproduciendo ? <Square size={25} fill="currentColor" aria-hidden="true" /> : <Play size={28} fill="currentColor" className="ml-1" aria-hidden="true" />}
                 </span>
-
-              </div>
-
-              <p className="mt-2 text-xs leading-relaxed text-[#788981]">
-
-                Escucha tu respuesta antes de finalizar.
-                Puedes volver a grabarla si lo deseas.
-
-              </p>
-
-              <audio
-                ref={reproductor}
-                controls
-                src={audioGrabado}
-                className="mt-4 w-full"
-              />
-
-              <button
-                type="button"
-                onClick={eliminarGrabacion}
-                disabled={ocupado}
-                className="mx-auto mt-4 flex cursor-pointer items-center gap-2 text-xs font-medium text-[#71877C] transition-colors hover:text-[#163D34] disabled:opacity-50"
-              >
-
-                <RotateCcw size={14} />
-
-                Eliminar grabación
-
+                <span className="mt-3 text-[10px] font-semibold uppercase tracking-widest text-slate-500">Paso 01</span>
+                <span className="mt-1 min-h-10 text-sm font-semibold leading-tight sm:min-h-0 sm:text-base">{reproduciendo ? "Detener pregunta" : "Escuchar pregunta"}</span>
+                <span className="mt-1 text-xs leading-snug text-slate-600">{reproduciendo ? "Escuchando el mensaje" : "Reproduce nuestro mensaje"}</span>
               </button>
 
+              <button type="button" onClick={grabando ? detenerGrabacion : iniciarGrabacion} disabled={reproduciendo || solicitando || procesando} aria-pressed={grabando} className="group flex min-w-0 cursor-pointer flex-col items-center rounded-2xl px-1 py-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] disabled:cursor-not-allowed disabled:opacity-45 sm:px-3">
+                <span className={`relative grid size-[76px] shrink-0 place-items-center rounded-full text-white transition-colors motion-safe:transition-transform motion-safe:group-active:scale-95 sm:size-[88px] ${grabando ? "bg-[#B4233C] group-hover:bg-[#991B32]" : "bg-[#001E50] group-hover:bg-[#005A9C]"}`}>
+                  {grabando && <span aria-hidden="true" className="absolute inset-1 rounded-full border-2 border-red-400 animate-ping" />}
+                  {grabando ? <Square size={24} fill="currentColor" className="relative" aria-hidden="true" /> : <Mic size={30} strokeWidth={1.8} aria-hidden="true" />}
+                </span>
+                <span className="mt-3 text-[10px] font-semibold uppercase tracking-widest text-slate-500">Paso 02</span>
+                <span className="mt-1 min-h-10 text-sm font-semibold leading-tight sm:min-h-0 sm:text-base">{grabando ? "Detener grabación" : audioGrabado ? "Volver a grabar" : "Grabar mi respuesta"}</span>
+                <span className="mt-1 text-xs leading-snug text-slate-600">{grabando ? "Pulsa para finalizar" : "Cuéntanos tu experiencia"}</span>
+              </button>
             </div>
 
-          )}
-
-          {/* Errores */}
-          {error && (
-
-            <div
-              role="alert"
-              className="mt-4 rounded-xl border border-red-100 bg-red-50 p-3 text-sm text-red-600"
-            >
-
-              {error}
-
-            </div>
-
-          )}
-
+            {/* Vista previa local, únicamente cuando existe una grabación */}
+            {audioGrabado && !ocupado && (
+              <div className="mt-5 rounded-2xl border border-[#DCE7F4] bg-[#F5F8FC] p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+                    <CheckCircle2 size={20} className="shrink-0 text-emerald-600" aria-hidden="true" />
+                    Respuesta grabada
+                  </div>
+                  <span className="shrink-0 text-xs font-medium tabular-nums text-slate-600">{formatearTiempo(segundos)}</span>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-slate-600">Escucha tu respuesta o vuelve a grabarla. Por ahora se conserva únicamente en esta página.</p>
+                <audio
+                  ref={reproductor}
+                  controls
+                  src={audioGrabado}
+                  aria-label="Escuchar respuesta grabada"
+                  className="mt-4 block w-full min-w-0"
+                  onPlay={() => {
+                    if (reproduciendo) {
+                      window.speechSynthesis?.cancel();
+                      setReproduciendo(false);
+                    }
+                  }}
+                  onPlaying={() => setReproduciendoRespuesta(true)}
+                  onPause={() => setReproduciendoRespuesta(false)}
+                  onEnded={() => setReproduciendoRespuesta(false)}
+                  onWaiting={() => setReproduciendoRespuesta(false)}
+                  onError={() => setReproduciendoRespuesta(false)}
+                />
+                <button type="button" onClick={eliminarGrabacion} disabled={ocupado} className="mx-auto mt-2 flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-[#0066B3] disabled:opacity-50">
+                  <RotateCcw size={15} aria-hidden="true" /> Eliminar grabación
+                </button>
+              </div>
+            )}
+            {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+          </section>
         </div>
+      </div>
 
-      </section>
-
-      {/* Pie de página */}
-      <footer className="relative z-10 px-5 pb-7 pt-3 text-center">
-        <p className="text-[11px] text-[#91A098]">
-          © El jonna polla
-        </p>
-
+      <footer className="border-t border-slate-200 bg-white px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-center sm:border-0 sm:bg-transparent sm:pb-6 sm:pt-0">
+        <span className="flex items-center justify-center gap-2 text-xs font-medium"><img src="/vw_dark.png" alt="" className="size-5 object-contain" /> Grupo Automotriz R&amp;R</span>
+        <p className="mt-1.5 text-[11px] text-slate-600">Experiencia de servicio · Volkswagen</p>
       </footer>
-
     </main>
   );
 }

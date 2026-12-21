@@ -7,10 +7,13 @@ import {
   Headphones,
   CheckCircle2,
   RotateCcw,
+  ChevronDown,
+  Copy,
+  Check,
 } from "lucide-react";
 
 const PREGUNTA =
-  "Hola, gracias por confiar en nosotros. Nos gustaría conocer tu experiencia con nuestro servicio. Cuéntanos cómo fue la atención que recibiste, qué fue lo que más te agradó y qué consideras que podríamos mejorar. Puedes expresarte con total libertad. Tu opinión es muy importante para nosotros.";
+  "¡Hola! Muchas gracias por elegir Automotriz R&R. Para seguir mejorando, nos gustaría saber: ¿qué tan satisfecho se encuentra con su experiencia en general, considerando la facilidad para agendar su cita, la atención de su asesor y la relación entre el precio y la calidad del servicio recibido? Agradecemos mucho su tiempo y sus comentarios. Su opinión nos ayuda a brindarle un mejor servicio cada día. ¡Gracias por su confianza y que tenga un excelente día!";
 
 // Clases completas para que Tailwind las detecte durante la compilación.
 const ALTURAS = [
@@ -20,7 +23,7 @@ const ALTURAS = [
 
 const BARRAS = [1, 2, 4, 2, 6, 8, 5, 9, 11, 7, 9, 5, 7, 4, 3, 2, 1];
 
-function VisualizadorAudio({ activo, grabando }) {
+function VisualizadorAudio({ activo, grabando, respuesta }) {
   const [alturas, setAlturas] = useState(BARRAS);
 
   useEffect(() => {
@@ -37,12 +40,12 @@ function VisualizadorAudio({ activo, grabando }) {
 
   return (
     <div aria-hidden="true" className="relative flex h-14 items-center justify-center gap-[5px] overflow-hidden sm:gap-2">
-      <span className={`absolute inset-x-0 top-1/2 h-px ${grabando ? "bg-red-200" : "bg-[#D6E3F2]"}`} />
+      <span className={`absolute inset-x-0 top-1/2 h-px ${grabando ? "bg-red-200" : respuesta ? "bg-emerald-200" : "bg-[#D6E3F2]"}`} />
       {BARRAS.map((altura, index) => (
         <span
           key={index}
           className={`relative w-[3px] shrink-0 rounded-full transition-[height,background-color] duration-150 ease-in-out sm:w-1 ${ALTURAS[activo ? alturas[index] : altura]
-            } ${grabando ? "bg-red-500" : index < 3 || index > BARRAS.length - 4 ? "bg-[#9ABFDD]" : "bg-[#0066B3]"}`}
+            } ${grabando ? "bg-red-500" : respuesta ? (index < 3 || index > BARRAS.length - 4 ? "bg-emerald-300" : "bg-emerald-600") : index < 3 || index > BARRAS.length - 4 ? "bg-[#9ABFDD]" : "bg-[#0066B3]"}`}
         />
       ))}
     </div>
@@ -58,13 +61,24 @@ export default function App() {
   const [segundos, setSegundos] = useState(0);
   const [audioGrabado, setAudioGrabado] = useState("");
   const [error, setError] = useState("");
+  const [mostrarTranscripcionPregunta, setMostrarTranscripcionPregunta] = useState(false);
+  const [mostrarTranscripcionRespuesta, setMostrarTranscripcionRespuesta] = useState(false);
+  const [transcripcion, setTranscripcion] = useState("");
+  const [avisoTranscripcion, setAvisoTranscripcion] = useState("");
+  const [copiado, setCopiado] = useState(false);
 
   const grabador = useRef(null);
   const flujoAudio = useRef(null);
   const fragmentos = useRef([]);
   const urlAudio = useRef("");
   const reproductor = useRef(null);
+  const audioPregunta = useRef(null);
   const montado = useRef(false);
+  const reconocimiento = useRef(null);
+  const grabacionActiva = useRef(false);
+  const transcripcionFinal = useRef("");
+  const transcripcionParcial = useRef("");
+  const temporizadorCopiado = useRef(null);
 
   const ocupado = grabando || solicitando || procesando;
   const ondaActiva = reproduciendo || grabando || reproduciendoRespuesta;
@@ -99,10 +113,62 @@ export default function App() {
   useEffect(() => {
     montado.current = true;
 
+    const audio = new Audio(`${import.meta.env.BASE_URL}pregunta.mp3`);
+    audio.preload = "auto";
+
+    const alReproducir = () => {
+      if (montado.current) setReproduciendo(true);
+    };
+    const alPausar = () => {
+      if (montado.current) setReproduciendo(false);
+    };
+    const alFinalizar = () => {
+      audio.currentTime = 0;
+      if (montado.current) setReproduciendo(false);
+    };
+    const alError = () => {
+      audio.pause();
+      audio.currentTime = 0;
+      if (montado.current) {
+        setReproduciendo(false);
+        setError("No se pudo cargar o reproducir la pregunta.");
+      }
+    };
+
+    audio.addEventListener("playing", alReproducir);
+    audio.addEventListener("pause", alPausar);
+    audio.addEventListener("ended", alFinalizar);
+    audio.addEventListener("error", alError);
+    audioPregunta.current = audio;
+
     return () => {
       montado.current = false;
 
-      window.speechSynthesis?.cancel();
+      audio.removeEventListener("playing", alReproducir);
+      audio.removeEventListener("pause", alPausar);
+      audio.removeEventListener("ended", alFinalizar);
+      audio.removeEventListener("error", alError);
+      audio.pause();
+      audio.currentTime = 0;
+      audio.removeAttribute("src");
+      audio.load();
+      audioPregunta.current = null;
+
+      if (reconocimiento.current) {
+        reconocimiento.current._descartar = true;
+        try {
+          reconocimiento.current.abort();
+        } catch {
+          // El reconocimiento ya estaba detenido.
+        }
+        reconocimiento.current = null;
+      }
+
+      grabacionActiva.current = false;
+
+      if (temporizadorCopiado.current) {
+        clearTimeout(temporizadorCopiado.current);
+      }
 
       if (grabador.current) {
         grabador.current.onstop = null;
@@ -131,42 +197,193 @@ export default function App() {
     ).padStart(2, "0")}`;
   }
 
-  function reproducirPregunta() {
+  function detenerPregunta() {
+    const audio = audioPregunta.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    setReproduciendo(false);
+  }
+
+  async function reproducirPregunta() {
     setError("");
 
-    if (!("speechSynthesis" in window)) {
+    const audio = audioPregunta.current;
+    if (!audio) {
       setError("Tu navegador no permite reproducir la pregunta.");
       return;
     }
 
     if (reproduciendo) {
-      window.speechSynthesis.cancel();
-      setReproduciendo(false);
+      detenerPregunta();
       return;
     }
+
+    if (grabando || solicitando || procesando) return;
 
     reproductor.current?.pause();
     setReproduciendoRespuesta(false);
 
-    const voz = new SpeechSynthesisUtterance(PREGUNTA);
+    audio.pause();
+    audio.currentTime = 0;
 
-    voz.lang = "es-MX";
-    voz.rate = 0.95;
-    voz.pitch = 1;
-
-    voz.onend = () => setReproduciendo(false);
-    voz.onerror = (evento) => {
+    try {
+      setReproduciendo(true);
+      await audio.play();
+    } catch (errorAudio) {
+      if (errorAudio?.name === "AbortError") return;
+      audio.pause();
+      audio.currentTime = 0;
       setReproduciendo(false);
-      if (!["canceled", "interrupted"].includes(evento.error)) {
-        setError("No se pudo reproducir la pregunta.");
-      }
-    };
+      setError("No se pudo reproducir la pregunta.");
+    }
+  }
 
-    setReproduciendo(true);
-    window.speechSynthesis.speak(voz);
+  function detenerReconocimiento(descartar = false) {
+    const actual = reconocimiento.current;
+
+    if (!actual) return;
+
+    reconocimiento.current = null;
+
+    if (descartar) {
+      actual._descartar = true;
+    }
+
+    try {
+      actual.stop();
+    } catch {
+      try {
+        actual.abort();
+      } catch {
+        // El reconocimiento ya estaba detenido.
+      }
+    }
+  }
+
+  function iniciarReconocimiento() {
+    const Reconocimiento =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!Reconocimiento) {
+      setAvisoTranscripcion(
+        "Tu navegador no admite el reconocimiento de voz. La grabación se conserva."
+      );
+      return;
+    }
+
+    try {
+      const rec = new Reconocimiento();
+      let fallo = false;
+
+      rec.lang = "es-MX";
+      rec.continuous = true;
+      rec.interimResults = true;
+
+      rec.onresult = (evento) => {
+        if (rec._descartar) return;
+
+        let final = transcripcionFinal.current;
+        let parcial = "";
+
+        for (let i = evento.resultIndex; i < evento.results.length; i++) {
+          const resultado = evento.results[i];
+
+          if (resultado.isFinal) {
+            final += `${resultado[0].transcript} `;
+          } else {
+            parcial += resultado[0].transcript;
+          }
+        }
+
+        transcripcionFinal.current = final;
+        transcripcionParcial.current = parcial;
+
+        if (montado.current) {
+          setTranscripcion(`${final}${parcial}`.replace(/\s+/g, " ").trim());
+        }
+      };
+
+      rec.onerror = (evento) => {
+        if (rec._descartar || ["aborted", "no-speech"].includes(evento.error)) {
+          return;
+        }
+
+        if (["not-allowed", "service-not-allowed"].includes(evento.error)) {
+          fallo = true;
+          if (montado.current) {
+            setAvisoTranscripcion(
+              "No se permitió el reconocimiento de voz. La grabación se conserva."
+            );
+          }
+        } else if (montado.current) {
+          fallo = true;
+          setAvisoTranscripcion(
+            "No se pudo transcribir la respuesta. La grabación se conserva."
+          );
+        }
+      };
+
+      rec.onend = () => {
+        if (reconocimiento.current !== rec) return;
+
+        if (grabacionActiva.current && !fallo && !rec._descartar) {
+          try {
+            rec.start();
+          } catch {
+            reconocimiento.current = null;
+          }
+        } else {
+          reconocimiento.current = null;
+        }
+      };
+
+      reconocimiento.current = rec;
+      setAvisoTranscripcion("");
+      rec.start();
+    } catch {
+      setAvisoTranscripcion(
+        "No se pudo iniciar la transcripción. La grabación se conserva."
+      );
+    }
+  }
+
+  async function copiarTranscripcion() {
+    if (!transcripcion) return;
+
+    try {
+      await navigator.clipboard.writeText(transcripcion);
+      setCopiado(true);
+    } catch {
+      try {
+        const area = document.createElement("textarea");
+        area.value = transcripcion;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        document.body.removeChild(area);
+        setCopiado(true);
+      } catch {
+        return;
+      }
+    }
+
+    if (temporizadorCopiado.current) {
+      clearTimeout(temporizadorCopiado.current);
+    }
+
+    temporizadorCopiado.current = setTimeout(() => {
+      if (montado.current) setCopiado(false);
+    }, 2000);
   }
 
   function eliminarGrabacion() {
+    detenerReconocimiento(true);
+
     reproductor.current?.pause();
     setReproduciendoRespuesta(false);
 
@@ -174,6 +391,13 @@ export default function App() {
       URL.revokeObjectURL(urlAudio.current);
       urlAudio.current = "";
     }
+
+    transcripcionFinal.current = "";
+    transcripcionParcial.current = "";
+    setTranscripcion("");
+    setMostrarTranscripcionRespuesta(false);
+    setAvisoTranscripcion("");
+    setCopiado(false);
 
     setAudioGrabado("");
     setSegundos(0);
@@ -191,8 +415,10 @@ export default function App() {
         throw new Error("Grabación no disponible");
       }
 
+      detenerPregunta();
       reproductor.current?.pause();
       setReproduciendoRespuesta(false);
+      detenerReconocimiento(true);
 
       const flujo = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -219,6 +445,9 @@ export default function App() {
       };
 
       mediaRecorder.onstop = () => {
+        grabacionActiva.current = false;
+        detenerReconocimiento();
+
         const audio = new Blob(fragmentos.current, {
           type: mediaRecorder.mimeType,
         });
@@ -239,13 +468,20 @@ export default function App() {
       };
 
       mediaRecorder.onerror = () => {
+        grabacionActiva.current = false;
+        detenerReconocimiento(true);
         setError("Ocurrió un error durante la grabación.");
       };
 
       mediaRecorder.start();
 
+      grabacionActiva.current = true;
       setGrabando(true);
+      iniciarReconocimiento();
     } catch {
+      grabacionActiva.current = false;
+      detenerReconocimiento(true);
+
       flujoAudio.current?.getTracks().forEach((track) => {
         track.stop();
       });
@@ -322,13 +558,37 @@ export default function App() {
               </div>
               <h3 className="mt-2 text-[19px] font-semibold leading-snug sm:text-xl">¿Cómo fue tu experiencia con nuestro servicio?</h3>
               <p className="mt-1.5 text-[13px] leading-relaxed text-slate-600 sm:text-sm">Cuéntanos qué hicimos bien y qué consideras que podríamos mejorar.</p>
+              <button
+                type="button"
+                onClick={() => setMostrarTranscripcionPregunta((valor) => !valor)}
+                aria-expanded={mostrarTranscripcionPregunta}
+                aria-controls="transcripcion-pregunta"
+                className="mt-2 inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] sm:text-[13px]"
+              >
+                {mostrarTranscripcionPregunta ? "Ocultar transcripción" : "Ver transcripción"}
+                <ChevronDown
+                  size={15}
+                  aria-hidden="true"
+                  className={`transition-transform duration-300 ease-in-out ${mostrarTranscripcionPregunta ? "rotate-180" : ""}`}
+                />
+              </button>
+              <div
+                id="transcripcion-pregunta"
+                className={`grid transition-all duration-300 ease-in-out ${mostrarTranscripcionPregunta ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
+              >
+                <div className="overflow-hidden">
+                  <p className="mt-1 rounded-xl border border-[#E1EAF4] bg-[#F5F8FC] px-3 py-2.5 text-[13px] leading-relaxed text-slate-600 sm:px-4 sm:py-3 sm:text-sm">
+                    {PREGUNTA}
+                  </p>
+                </div>
+              </div>
             </div>
 
             {/* Visualizador horizontal compacto */}
-            <div className={`mt-5 rounded-2xl border px-3 py-2.5 transition-colors sm:px-6 sm:py-3 ${grabando ? "border-red-200 bg-red-50" : "border-[#E1EAF4] bg-[#F1F6FB]"}`}>
-              <VisualizadorAudio activo={ondaActiva} grabando={grabando} />
-              <div role="status" className={`flex min-h-5 items-center justify-center gap-2 text-center text-xs font-medium ${grabando ? "text-red-700" : "text-slate-600"}`}>
-                <span className={`size-1.5 shrink-0 rounded-full ${grabando ? "bg-red-600 animate-pulse" : audioGrabado && !ocupado && !ondaActiva ? "bg-emerald-600" : "bg-[#0066B3]"}`} />
+            <div className={`mt-5 rounded-2xl border px-3 py-2.5 transition-colors sm:px-6 sm:py-3 ${grabando ? "border-red-200 bg-red-50" : reproduciendoRespuesta ? "border-emerald-200 bg-emerald-50" : "border-[#E1EAF4] bg-[#F1F6FB]"}`}>
+              <VisualizadorAudio activo={ondaActiva} grabando={grabando} respuesta={reproduciendoRespuesta} />
+              <div role="status" className={`flex min-h-5 items-center justify-center gap-2 text-center text-xs font-medium ${grabando ? "text-red-700" : reproduciendoRespuesta ? "text-emerald-700" : "text-slate-600"}`}>
+                <span className={`size-1.5 shrink-0 rounded-full ${grabando ? "bg-red-600 animate-pulse" : reproduciendoRespuesta ? "bg-emerald-600 animate-pulse" : audioGrabado && !ocupado && !ondaActiva ? "bg-emerald-600" : "bg-[#0066B3]"}`} />
                 {grabando ? "En grabación" : estado}
                 {grabando && <span aria-hidden="true" className="font-semibold tabular-nums">· {formatearTiempo(segundos)}</span>}
               </div>
@@ -376,8 +636,7 @@ export default function App() {
                   className="mt-4 block w-full min-w-0"
                   onPlay={() => {
                     if (reproduciendo) {
-                      window.speechSynthesis?.cancel();
-                      setReproduciendo(false);
+                      detenerPregunta();
                     }
                   }}
                   onPlaying={() => setReproduciendoRespuesta(true)}
@@ -386,6 +645,50 @@ export default function App() {
                   onWaiting={() => setReproduciendoRespuesta(false)}
                   onError={() => setReproduciendoRespuesta(false)}
                 />
+                <div className="mt-3 border-t border-[#DCE7F4] pt-3">
+                  {avisoTranscripcion ? (
+                    <p className="text-xs leading-relaxed text-slate-600">{avisoTranscripcion}</p>
+                  ) : transcripcion ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setMostrarTranscripcionRespuesta((valor) => !valor)}
+                        aria-expanded={mostrarTranscripcionRespuesta}
+                        aria-controls="transcripcion-respuesta"
+                        className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] sm:text-[13px]"
+                      >
+                        {mostrarTranscripcionRespuesta ? "Ocultar transcripción" : "Ver transcripción"}
+                        <ChevronDown
+                          size={15}
+                          aria-hidden="true"
+                          className={`transition-transform duration-300 ease-in-out ${mostrarTranscripcionRespuesta ? "rotate-180" : ""}`}
+                        />
+                      </button>
+                      <div
+                        id="transcripcion-respuesta"
+                        className={`grid transition-all duration-300 ease-in-out ${mostrarTranscripcionRespuesta ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
+                      >
+                        <div className="overflow-hidden">
+                          <div className="mt-2 rounded-xl border border-[#DCE7F4] bg-white p-3">
+                            <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-700">{transcripcion}</p>
+                            {mostrarTranscripcionRespuesta && (
+                              <button
+                                type="button"
+                                onClick={copiarTranscripcion}
+                                className="mt-2 inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[#E6F0FA] px-3 text-xs font-semibold text-[#0066B3] hover:bg-[#D6E3F2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3]"
+                              >
+                                {copiado ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                                {copiado ? "Copiado" : "Copiar transcripción"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs leading-relaxed text-slate-600">No se detectó voz para transcribir la respuesta.</p>
+                  )}
+                </div>
                 <button type="button" onClick={eliminarGrabacion} disabled={ocupado} className="mx-auto mt-2 flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-[#0066B3] disabled:opacity-50">
                   <RotateCcw size={15} aria-hidden="true" /> Eliminar grabación
                 </button>

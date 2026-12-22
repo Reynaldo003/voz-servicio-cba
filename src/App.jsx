@@ -15,6 +15,9 @@ import {
 const PREGUNTA =
   "¡Hola! Muchas gracias por elegir Automotriz R&R. Para seguir mejorando, nos gustaría saber: ¿qué tan satisfecho se encuentra con su experiencia en general, considerando la facilidad para agendar su cita, la atención de su asesor y la relación entre el precio y la calidad del servicio recibido? Agradecemos mucho su tiempo y sus comentarios. Su opinión nos ayuda a brindarle un mejor servicio cada día. ¡Gracias por su confianza y que tenga un excelente día!";
 
+const API = (import.meta.env.VITE_API_URL || "https://crm.grupoautomotrizryr.com").replace(/\/+$/, "");
+const AGENCIA = import.meta.env.VITE_ENCUESTA_AGENCIA || "CBA";
+
 // Clases completas para que Tailwind las detecte durante la compilación.
 const ALTURAS = [
   "h-1", "h-2", "h-3", "h-4", "h-5", "h-6",
@@ -66,8 +69,13 @@ export default function App() {
   const [transcripcion, setTranscripcion] = useState("");
   const [avisoTranscripcion, setAvisoTranscripcion] = useState("");
   const [copiado, setCopiado] = useState(false);
+  const [consentimiento, setConsentimiento] = useState(false);
+  const [envio, setEnvio] = useState("pendiente");
+  const [errorEnvio, setErrorEnvio] = useState("");
 
   const grabador = useRef(null);
+  const respuestaAudio = useRef(null);
+  const agradecimiento = useRef(null);
   const flujoAudio = useRef(null);
   const fragmentos = useRef([]);
   const urlAudio = useRef("");
@@ -80,7 +88,8 @@ export default function App() {
   const transcripcionParcial = useRef("");
   const temporizadorCopiado = useRef(null);
 
-  const ocupado = grabando || solicitando || procesando;
+  const enviando = envio === "enviando";
+  const ocupado = grabando || solicitando || procesando || enviando;
   const ondaActiva = reproduciendo || grabando || reproduciendoRespuesta;
   const estado = grabando
     ? `Grabando · ${formatearTiempo(segundos)}`
@@ -100,14 +109,23 @@ export default function App() {
   useEffect(() => {
     if (!grabando) return;
 
-    const inicio = Date.now();
-
+    const inicio = performance.now();
     const intervalo = setInterval(() => {
-      setSegundos(Math.floor((Date.now() - inicio) / 1000));
+      setSegundos(Math.floor((performance.now() - inicio) / 1000));
     }, 1000);
 
-    return () => clearInterval(intervalo);
+    const limite = setTimeout(() => {
+      if (grabador.current?.state === "recording") grabador.current.stop();
+    }, 299_000);
+    return () => {
+      clearInterval(intervalo);
+      clearTimeout(limite);
+    };
   }, [grabando]);
+
+  useEffect(() => {
+    if (envio === "enviado") agradecimiento.current?.focus();
+  }, [envio]);
 
   // Liberar recursos al desmontar el componente.
   useEffect(() => {
@@ -275,6 +293,11 @@ export default function App() {
 
     try {
       const rec = new Reconocimiento();
+      if (!("processLocally" in rec)) {
+        setAvisoTranscripcion("La grabación se transcribirá después de enviarla.");
+        return;
+      }
+      rec.processLocally = true;
       let fallo = false;
 
       rec.lang = "es-MX";
@@ -401,6 +424,9 @@ export default function App() {
 
     setAudioGrabado("");
     setSegundos(0);
+    respuestaAudio.current = null;
+    setConsentimiento(false);
+    setErrorEnvio("");
   }
 
   async function iniciarGrabacion() {
@@ -431,7 +457,10 @@ export default function App() {
 
       flujoAudio.current = flujo;
 
-      const mediaRecorder = new MediaRecorder(flujo);
+      const tipo = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"]
+        .find((mime) => MediaRecorder.isTypeSupported?.(mime));
+      const mediaRecorder = new MediaRecorder(flujo, tipo ? { mimeType: tipo } : undefined);
+      let inicio;
 
       eliminarGrabacion();
 
@@ -449,10 +478,15 @@ export default function App() {
         detenerReconocimiento();
 
         const audio = new Blob(fragmentos.current, {
-          type: mediaRecorder.mimeType,
+          type: (mediaRecorder.mimeType || fragmentos.current[0]?.type || "")
+            .replace(/^video\/(webm|mp4)/, "audio/$1"),
         });
 
         if (audio.size > 0) {
+          respuestaAudio.current = {
+            audio,
+            duracion: Math.max(0.1, Math.min(300, (performance.now() - inicio) / 1000)),
+          };
           urlAudio.current = URL.createObjectURL(audio);
           setAudioGrabado(urlAudio.current);
         } else {
@@ -473,6 +507,7 @@ export default function App() {
         setError("Ocurrió un error durante la grabación.");
       };
 
+      inicio = performance.now();
       mediaRecorder.start();
 
       grabacionActiva.current = true;
@@ -505,6 +540,54 @@ export default function App() {
       setProcesando(true);
       grabador.current.stop();
       setGrabando(false);
+    }
+  }
+
+  async function enviarRespuesta(evento) {
+    evento.preventDefault();
+    if (!respuestaAudio.current || !consentimiento || ocupado) return;
+
+    const { audio, duracion } = respuestaAudio.current;
+    if (audio.size > 10 * 1024 * 1024) {
+      setErrorEnvio("La grabación supera los 10 MB. Graba una respuesta más corta.");
+      return;
+    }
+
+    setEnvio("enviando");
+    setErrorEnvio("");
+    reproductor.current?.pause();
+    detenerPregunta();
+    const datos = new FormData();
+    datos.append("archivo", audio, "respuesta");
+    datos.append("duracion_segundos", duracion.toFixed(2));
+    datos.append("consentimiento", "true");
+    datos.append("agencia", AGENCIA);
+    datos.append("transcripcion", transcripcion);
+
+    try {
+      const respuesta = await fetch(`${API}/api/public/encuestas/voz/`, {
+        method: "POST",
+        body: datos,
+      });
+      if (respuesta.status === 429) {
+        throw new Error("Se alcanzó el límite de envíos. Espera unos minutos y vuelve a intentarlo.");
+      }
+      if (respuesta.status === 404) {
+        throw new Error("El envío de encuestas aún no está habilitado. Tu grabación sigue en esta página.");
+      }
+      if (respuesta.status === 400 || respuesta.status === 413) {
+        const detalle = await respuesta.json().catch(() => ({}));
+        const mensaje = Object.values(detalle).flat().find((valor) => typeof valor === "string");
+        throw new Error(mensaje || "No se pudo aceptar la grabación. Intenta grabar de nuevo.");
+      }
+      if (respuesta.status !== 201) throw new Error();
+      eliminarGrabacion();
+      setEnvio("enviado");
+    } catch (error) {
+      setErrorEnvio(error instanceof TypeError || !error.message
+        ? "No pudimos guardar tu respuesta. Tu grabación sigue en esta página; intenta enviarla de nuevo."
+        : error.message);
+      setEnvio("pendiente");
     }
   }
 
@@ -547,6 +630,13 @@ export default function App() {
             <div aria-hidden="true" className="mt-4 h-0.5 w-10 bg-[#00B0F0]" />
           </section>
 
+          {envio === "enviado" ? (
+            <section className="flex-1 px-5 py-8 sm:px-10 sm:py-12">
+              <CheckCircle2 size={32} className="mb-4 text-emerald-600" aria-hidden="true" />
+              <h2 ref={agradecimiento} tabIndex={-1} className="text-2xl font-bold">¡Gracias por responder!</h2>
+              <p className="mt-2 text-slate-600">Recibimos tu respuesta. Tu opinión nos ayuda a mejorar el servicio de Automotriz R&amp;R.</p>
+            </section>
+          ) : (
           <section aria-labelledby="titulo-encuesta" className="flex flex-1 flex-col px-5 pb-6 pt-5 sm:px-10 sm:py-8">
             <h2 id="titulo-encuesta" className="text-[26px] font-bold leading-tight tracking-[-0.035em] sm:text-3xl">Queremos escucharte.</h2>
 
@@ -606,7 +696,7 @@ export default function App() {
                 <span className="mt-1 text-xs leading-snug text-slate-600">{reproduciendo ? "Escuchando el mensaje" : "Reproduce nuestro mensaje"}</span>
               </button>
 
-              <button type="button" onClick={grabando ? detenerGrabacion : iniciarGrabacion} disabled={reproduciendo || solicitando || procesando} aria-pressed={grabando} className="group flex min-w-0 cursor-pointer flex-col items-center rounded-2xl px-1 py-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] disabled:cursor-not-allowed disabled:opacity-45 sm:px-3">
+              <button type="button" onClick={grabando ? detenerGrabacion : iniciarGrabacion} disabled={reproduciendo || solicitando || procesando || enviando} aria-pressed={grabando} className="group flex min-w-0 cursor-pointer flex-col items-center rounded-2xl px-1 py-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] disabled:cursor-not-allowed disabled:opacity-45 sm:px-3">
                 <span className={`relative grid size-[76px] shrink-0 place-items-center rounded-full text-white transition-colors motion-safe:transition-transform motion-safe:group-active:scale-95 sm:size-[88px] ${grabando ? "bg-[#B4233C] group-hover:bg-[#991B32]" : "bg-[#001E50] group-hover:bg-[#005A9C]"}`}>
                   {grabando && <span aria-hidden="true" className="absolute inset-1 rounded-full border-2 border-red-400 animate-ping" />}
                   {grabando ? <Square size={24} fill="currentColor" className="relative" aria-hidden="true" /> : <Mic size={30} strokeWidth={1.8} aria-hidden="true" />}
@@ -618,7 +708,7 @@ export default function App() {
             </div>
 
             {/* Vista previa local, únicamente cuando existe una grabación */}
-            {audioGrabado && !ocupado && (
+            {audioGrabado && (!ocupado || enviando) && (
               <div className="mt-5 rounded-2xl border border-[#DCE7F4] bg-[#F5F8FC] p-4 sm:p-5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2 text-sm font-semibold">
@@ -627,7 +717,7 @@ export default function App() {
                   </div>
                   <span className="shrink-0 text-xs font-medium tabular-nums text-slate-600">{formatearTiempo(segundos)}</span>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-slate-600">Escucha tu respuesta o vuelve a grabarla. Por ahora se conserva únicamente en esta página.</p>
+                <p className="mt-2 text-xs leading-relaxed text-slate-600">Escucha tu respuesta antes de enviarla. Si prefieres, puedes volver a grabarla.</p>
                 <audio
                   ref={reproductor}
                   controls
@@ -689,6 +779,16 @@ export default function App() {
                     <p className="text-xs leading-relaxed text-slate-600">No se detectó voz para transcribir la respuesta.</p>
                   )}
                 </div>
+                <form onSubmit={enviarRespuesta} className="mt-4 space-y-3 border-t border-[#DCE7F4] pt-4">
+                  <label className="flex items-start gap-3 text-sm text-slate-700">
+                    <input type="checkbox" required checked={consentimiento} disabled={enviando} onChange={(evento) => setConsentimiento(evento.target.checked)} className="mt-1 size-4 shrink-0 accent-[#0066B3]" />
+                    <span>Autorizo a Automotriz R&amp;R a guardar y analizar mi grabación y su transcripción para evaluar y mejorar el servicio.</span>
+                  </label>
+                  <button type="submit" disabled={!consentimiento || enviando} className="min-h-11 w-full rounded-lg bg-[#0066B3] px-4 py-2 font-semibold text-white hover:bg-[#005A9C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] disabled:opacity-50">
+                    {enviando ? "Enviando respuesta…" : "Enviar respuesta"}
+                  </button>
+                  {errorEnvio && <p role="alert" className="text-sm text-red-700">{errorEnvio}</p>}
+                </form>
                 <button type="button" onClick={eliminarGrabacion} disabled={ocupado} className="mx-auto mt-2 flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full px-4 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-[#0066B3] disabled:opacity-50">
                   <RotateCcw size={15} aria-hidden="true" /> Eliminar grabación
                 </button>
@@ -696,6 +796,7 @@ export default function App() {
             )}
             {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
           </section>
+          )}
         </div>
       </div>
 

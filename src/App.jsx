@@ -17,6 +17,7 @@ const PREGUNTA =
 
 const API = (import.meta.env.VITE_API_URL || "https://crm.grupoautomotrizryr.com").replace(/\/+$/, "");
 const AGENCIA = import.meta.env.VITE_ENCUESTA_AGENCIA || "CBA";
+const TRANSCRIPCION_PENDIENTE = "Si envías tu grabación, intentaremos transcribirla después.";
 
 // Clases completas para que Tailwind las detecte durante la compilación.
 const ALTURAS = [
@@ -285,16 +286,14 @@ export default function App() {
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!Reconocimiento) {
-      setAvisoTranscripcion(
-        "Tu navegador no admite el reconocimiento de voz. La grabación se conserva."
-      );
+      setAvisoTranscripcion(TRANSCRIPCION_PENDIENTE);
       return;
     }
 
     try {
       const rec = new Reconocimiento();
       if (!("processLocally" in rec)) {
-        setAvisoTranscripcion("La grabación se transcribirá después de enviarla.");
+        setAvisoTranscripcion(TRANSCRIPCION_PENDIENTE);
         return;
       }
       rec.processLocally = true;
@@ -333,18 +332,12 @@ export default function App() {
           return;
         }
 
-        if (["not-allowed", "service-not-allowed"].includes(evento.error)) {
-          fallo = true;
-          if (montado.current) {
-            setAvisoTranscripcion(
-              "No se permitió el reconocimiento de voz. La grabación se conserva."
-            );
-          }
-        } else if (montado.current) {
-          fallo = true;
-          setAvisoTranscripcion(
-            "No se pudo transcribir la respuesta. La grabación se conserva."
-          );
+        fallo = true;
+        transcripcionFinal.current = "";
+        transcripcionParcial.current = "";
+        if (montado.current) {
+          setTranscripcion("");
+          setAvisoTranscripcion(TRANSCRIPCION_PENDIENTE);
         }
       };
 
@@ -366,9 +359,7 @@ export default function App() {
       setAvisoTranscripcion("");
       rec.start();
     } catch {
-      setAvisoTranscripcion(
-        "No se pudo iniciar la transcripción. La grabación se conserva."
-      );
+      setAvisoTranscripcion(TRANSCRIPCION_PENDIENTE);
     }
   }
 
@@ -562,7 +553,6 @@ export default function App() {
     datos.append("duracion_segundos", duracion.toFixed(2));
     datos.append("consentimiento", "true");
     datos.append("agencia", AGENCIA);
-    datos.append("transcripcion", transcripcion);
 
     try {
       const respuesta = await fetch(`${API}/api/public/encuestas/voz/`, {
@@ -585,7 +575,7 @@ export default function App() {
       setEnvio("enviado");
     } catch (error) {
       setErrorEnvio(error instanceof TypeError || !error.message
-        ? "No pudimos guardar tu respuesta. Tu grabación sigue en esta página; intenta enviarla de nuevo."
+        ? "No pudimos confirmar que se guardó tu respuesta. Tu grabación sigue en esta página."
         : error.message);
       setEnvio("pendiente");
     }
@@ -747,7 +737,7 @@ export default function App() {
                         aria-controls="transcripcion-respuesta"
                         className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg px-1 text-xs font-semibold text-[#0066B3] hover:bg-[#E6F0FA] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066B3] sm:text-[13px]"
                       >
-                        {mostrarTranscripcionRespuesta ? "Ocultar transcripción" : "Ver transcripción"}
+                        {mostrarTranscripcionRespuesta ? "Ocultar vista previa" : "Ver transcripción preliminar"}
                         <ChevronDown
                           size={15}
                           aria-hidden="true"
@@ -776,7 +766,7 @@ export default function App() {
                       </div>
                     </>
                   ) : (
-                    <p className="text-xs leading-relaxed text-slate-600">No se detectó voz para transcribir la respuesta.</p>
+                    <p className="text-xs leading-relaxed text-slate-600">{TRANSCRIPCION_PENDIENTE}</p>
                   )}
                 </div>
                 <form onSubmit={enviarRespuesta} className="mt-4 space-y-3 border-t border-[#DCE7F4] pt-4">
